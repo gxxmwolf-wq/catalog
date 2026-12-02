@@ -65,8 +65,10 @@ function flyToCart(added,source){
   if(String(row.R)==='1')$('#rxBadge').innerHTML='<span class="rx-badge">RX</span>';
   const facts=[...(String(row.PrimaryCategory||row.Category||'').toLowerCase().includes('витамин')?[]:[['МНН',row.Substance_DE||row.Substance_RU]]),['Форма',row.Form_DE||row.Form_RU],['Дозировка',row.Dosage],['Упаковка',row.Size],['Производитель',row.Hersteller],['Категория',row.PrimaryCategory||row.Category],['PZN',current]].filter(x=>x[1]);
   $('#facts').innerHTML=facts.map(([a,b])=>`<div class="generic-fact"><span>${esc(a)}</span><b>${esc(b)}</b></div>`).join('');
-  const img=new Image();img.id='productImage';img.alt=row.Name_DE||current;img.src=`img/${current}.jpg`;
-  img.onload=()=>{$('#mediaMain').replaceChildren(img)};img.onerror=()=>{};
+  const existingPhoto=$('#mediaMain #productImage');
+  const img=existingPhoto||new Image();img.id='productImage';img.alt=row.Name_DE||current;
+  img.onload=()=>{if(!existingPhoto)$('#mediaMain').replaceChildren(img)};img.onerror=()=>{};
+  if(!existingPhoto && $('#mediaMain')?.dataset.rxdePhoto!=='no')img.src=`img/${current}.jpg`;
   // RXDE approved photo interaction: click packshot to enlarge, click anywhere to close.
   const mediaMain=$('#mediaMain');
   if(mediaMain){

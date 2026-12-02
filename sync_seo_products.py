@@ -35,7 +35,7 @@ def identity_label(raw: str) -> str:
 
 
 def replace_once(text: str, pattern: str, replacement: str, purpose: str, flags=re.I | re.S) -> str:
-    text, count = re.subn(pattern, lambda m: m.expand(replacement) if "\\g<" in replacement else replacement, text, count=1, flags=flags)
+    text, count = re.subn(pattern, lambda m: re.sub(r"\\g<(\d+)>", lambda g: m.group(int(g.group(1))), replacement) if "\\g<" in replacement else replacement, text, count=1, flags=flags)
     if count != 1:
         raise ValueError(f'Template incompatible: {purpose} (matches {count})')
     return text
@@ -45,11 +45,127 @@ def esc(value: str) -> str:
     return html.escape(str(value or '').strip(), quote=True)
 
 
+import unicodedata
+from collections import defaultdict
+
+CATEGORY_RULES = [('Товары для животных', 'ветеринар|животн|hund|katze|pet\\b|tierarzt'), ('Уход за полостью рта', 'стоматолог|полост[ьи] рта|зуб|дес[её]н|mundsp[üu]l|zahnpast|dent'), ('Глаза', 'глаз|офтальм|eye|augen|ophtalm'), ('Аллергия', 'аллерг|антигистамин|heuschnupfen'), ('Детские товары', 'детск|младен|ребен|baby|kindern|kinder\\b'), ('Волосы и кожа головы', 'волос|кож[иа] головы|шампун|haare|shampoo'), ('Пищеварение', 'пищевар|желуд|кишеч|запор|колит|гастрит|печен|метеоризм|darm|magen'), ('Боль, мышцы и суставы', 'сустав|артрит|артроз|ревмат|мышц|спин[аы]|обезбол|schmerz|gelenk'), ('Простуда и дыхание', 'простуд|кашел|бронх|астм|дыхани|грипп|husten|erk[aä]lt'), ('Кожа и заживление', 'дермат|кож[иае] |крем|маз[ьи]|ран[аы]|ожог|haut|wund|pflaster'), ('Уход и косметика', 'космет|уход|гигиен|beauty|pflege|parf[üu]m'), ('Витамины и минералы', 'витамин|минерал|магни|цинк|кальци|омега|omega|nahrungserg|vitamin')]
+TITLE_RULES = [('Витамины и минералы', 'vitamin|витамин|omega[ -]?3|омега[ -]?3|magnesium|магний'), ('Глаза', 'augentropfen|глазные капли'), ('Уход за полостью рта', 'zahnpasta|зубная паста'), ('Товары для животных', '\\bvet\\b|ветеринар')]
+CATEGORY_NAMES = ['Витамины и минералы','Уход и косметика','Пищеварение','Боль, мышцы и суставы','Глаза','Простуда и дыхание','Детские товары','Волосы и кожа головы','Кожа и заживление','Товары для животных','Аллергия','Уход за полостью рта','Другие препараты']
+def category_of(r):
+    explicit = (r.get('PrimaryCategory') or '').strip()
+    if explicit in CATEGORY_NAMES: return explicit
+    for value, rules in [(r.get('Category') or '', CATEGORY_RULES), ((r.get('Name_DE') or '')+' '+(r.get('Name_RU') or ''), TITLE_RULES)]:
+        value = unicodedata.normalize('NFKC',value).lower().replace('ё','е')
+        for name, pattern in rules:
+            if re.search(pattern,value,re.I): return name
+    return 'Другие препараты'
+def category_url(r):
+    return SITE+'/p/category-'+str(CATEGORY_NAMES.index(category_of(r))+1)+'.html'
+def active_rows(root):
+    with (root/'db.csv').open(encoding='utf-8-sig',newline='') as f:
+        return {r['PZN'].strip():r for r in csv.DictReader(f) if (r.get('PZN') or '').strip() and (r.get('Name_DE') or '').strip() and not r['Name_DE'].startswith('❌')}
+def related_key(r):
+    # Exact first brand token + active ingredient; no therapeutic alternatives inferred.
+    name=(r.get('Name_DE') or '').strip().split()
+    substance=(r.get('Substance_DE') or r.get('Substance_RU') or '').strip().casefold()
+    maker=(r.get('Hersteller') or '').strip().casefold()
+    return (name[0].casefold().strip('®™,:;'), substance, maker) if name and substance and maker else None
+
+def seo_metadata(r,root,include_schema=True):
+    pid=r['PZN'].strip(); name=r['Name_DE'].strip(); url=SITE+'/p/'+pid+'/'
+    desc=' · '.join(dict.fromkeys(x.strip() for x in [r.get('Name_RU') or '',r.get('Dosage') or '',r.get('Size') or '',r.get('Hersteller') or '',identity_label(pid)+' '+pid] if x.strip()))
+    photo=root/'img'/f'{pid}.jpg'; has_photo=photo.is_file() and photo.stat().st_size>0
+    image=SITE+'/img/'+pid+'.jpg'
+    props={'og:title':name,'og:description':desc,'og:url':url,'og:type':'website','og:site_name':'RXDE','og:locale':'ru_RU'}
+    if has_photo: props.update({'og:image':image,'og:image:alt':name})
+    tags='\n'.join(f'  <meta property="{k}" content="{esc(v)}">' for k,v in props.items())
+    tags+='\n  <meta name="twitter:card" content="'+('summary_large_image' if has_photo else 'summary')+'">'
+    # Neutral breadcrumb structured data, no claims about offer/availability.
+    crumb={'@context':'https://schema.org','@type':'BreadcrumbList','itemListElement':[{'@type':'ListItem','position':1,'name':'Каталог RXDE','item':SITE+'/'},{'@type':'ListItem','position':2,'name':category_of(r),'item':category_url(r)},{'@type':'ListItem','position':3,'name':name,'item':url}]}
+    if include_schema: tags+='\n  <script type="application/ld+json">'+json.dumps(crumb,ensure_ascii=False).replace('<','\\u003c')+'</script>'
+    return tags, has_photo, image, name
+
+def enrich(s,r,root,related):
+    tags,has_photo,image,name=seo_metadata(r,root)
+    s=re.sub(r'\n?<!-- RXDE SEO EXTRA BEGIN -->.*?<!-- RXDE SEO EXTRA END -->\n?', '\n',s,flags=re.S)
+    if not (root/'favicon.ico').is_file():
+        s=re.sub(r'\s*<link rel="icon" href="favicon.ico" sizes="any">','',s)
+    s=replace_once(s,r'</head>','<!-- RXDE SEO EXTRA BEGIN -->\n'+tags+'\n<!-- RXDE SEO EXTRA END -->\n</head>','SEO extras')
+    # Only the generator-owned empty/static media slot is changed.
+    im=f'<img id="productImage" src="{esc(image)}" alt="{esc(name)}" decoding="async">' if has_photo else ''
+    s=replace_once(s,r'<div class="media-main" id="mediaMain"(?: data-rxde-photo="(?:yes|no)")?>(?:<img\b[^>]*>)?</div>',f'<div class="media-main" id="mediaMain" data-rxde-photo="{"yes" if has_photo else "no"}">{im}</div>','photo')
+    s=re.sub(r'\n?<!-- RXDE SEO LINKS BEGIN -->.*?<!-- RXDE SEO LINKS END -->\n?', '\n',s,flags=re.S)
+    nav='<nav aria-label="Разделы каталога"><a href="/p/">Алфавитный указатель</a> · <a href="'+esc(category_url(r))+'">'+esc(category_of(r))+'</a></nav>'
+    if related:
+        nav+='<section><h2>Другие позиции той же линейки</h2><ul>'+''.join(f'<li><a href="/p/{esc(x["PZN"].strip())}/">{esc(x["Name_DE"])}</a></li>' for x in related)+'</ul></section>'
+    s=replace_once(s,r'</main>','<!-- RXDE SEO LINKS BEGIN -->\n'+nav+'\n<!-- RXDE SEO LINKS END -->\n</main>','links')
+    return s
+
+from html.parser import HTMLParser
+from urllib.parse import urljoin
+
+class HeadTags(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tags=[]
+    def handle_starttag(self, tag, attrs):
+        if tag in ('meta','link','script','base','title'):
+            self.tags.append((tag,dict(attrs),self.get_starttag_text()))
+    handle_startendtag=handle_starttag
+
+def enrich_legacy(contents,r,root,related):
+    """Update social metadata and append navigation; never rewrite existing body fields."""
+    pid=r['PZN'].strip(); url=SITE+'/p/'+pid+'/'
+    m=re.search(r'(<head\b[^>]*>)(.*?)(</head\s*>)',contents,re.I|re.S)
+    if not m: raise ValueError('missing head')
+    h=m.group(2)
+    if h.count('<!-- RXDE LEGACY SEO BEGIN -->')!=h.count('<!-- RXDE LEGACY SEO END -->'):
+        raise ValueError('incomplete SEO marker')
+    h=re.sub(r'<!-- RXDE LEGACY SEO BEGIN -->.*?<!-- RXDE LEGACY SEO END -->\n?', '',h,flags=re.S)
+    parser=HeadTags(); parser.feed(h)
+    canonical=[]; bases=[]
+    for tag,a,raw in parser.tags:
+        if tag=='base' and a.get('href'): bases.append(a['href'])
+        if tag=='link' and 'canonical' in (a.get('rel') or '').lower().split(): canonical.append(a.get('href') or '')
+        if tag=='meta' and (a.get('name') or '').lower() in ('robots','googlebot') and re.search(r'\b(?:noindex|none)\b',a.get('content') or '',re.I):
+            raise ValueError('existing noindex; review manually')
+        if tag=='meta' and (a.get('http-equiv') or '').lower()=='refresh': raise ValueError('existing refresh; review manually')
+    if len(canonical)>1: raise ValueError('multiple canonical tags')
+    base=urljoin(url,bases[0]) if bases else url
+    if canonical and urljoin(base,canonical[0]) not in (url,url+'index.html'):
+        raise ValueError('different canonical: '+canonical[0])
+    if canonical and urljoin(base,canonical[0])==url+'index.html':
+        for tag,a,raw in parser.tags:
+            if tag=='link' and 'canonical' in (a.get('rel') or '').lower().split(): h=h.replace(raw,'<link rel="canonical" href="'+esc(url)+'">',1)
+    tags,has_photo,image,name=seo_metadata(r,root,include_schema=not any(tag=='script' and (a.get('type') or '').lower()=='application/ld+json' for tag,a,raw in parser.tags))
+    # Replace existing OG tags, preserving unrelated head tags and structured data.
+    for tag,a,raw in parser.tags:
+        key=(a.get('property') or a.get('name') or '').lower()
+        if tag=='meta' and (key.startswith('og:') or key in ('twitter:card','twitter:title','twitter:description','twitter:image','twitter:image:alt')):
+            h=h.replace(raw,'',1)
+    if not canonical: tags+='\n  <link rel="canonical" href="'+esc(url)+'">'
+    if not any(tag=='meta' and (a.get('name') or '').lower()=='description' for tag,a,raw in parser.tags):
+        tags+='\n  <meta name="description" content="'+esc(name+' · '+identity_label(pid)+' '+pid)+'">'
+    if not any(tag=='title' for tag,a,raw in parser.tags): tags+='\n  <title>'+esc(name+' · '+identity_label(pid)+' '+pid+' | RXDE')+'</title>'
+    h+='<!-- RXDE LEGACY SEO BEGIN -->\n'+tags+'\n<!-- RXDE LEGACY SEO END -->\n'
+    result=contents[:m.start(2)]+h+contents[m.end(2):]
+    # Preserve original layout, photos, scripts, and clinical content. Add only a navigation block.
+    begin='<!-- RXDE LEGACY LINKS BEGIN -->'; end='<!-- RXDE LEGACY LINKS END -->'
+    if result.count(begin)!=result.count(end): raise ValueError('incomplete navigation marker')
+    result=re.sub(re.escape(begin)+r'.*?'+re.escape(end)+r'\n?', '',result,flags=re.S)
+    nav='<nav aria-label="Разделы каталога"><a href="/p/">Алфавитный указатель</a> · <a href="'+esc(category_url(r))+'">'+esc(category_of(r))+'</a></nav>'
+    if related: nav+='<section><h2>Другие позиции той же линейки</h2><ul>'+''.join(f'<li><a href="/p/{esc(x["PZN"].strip())}/">{esc(x["Name_DE"])}</a></li>' for x in related)+'</ul></section>'
+    # Only insert into an unambiguous main or body boundary.
+    pattern=r'</main\s*>' if len(re.findall(r'</main\s*>',result,re.I))==1 else r'</body\s*>'
+    if len(re.findall(pattern,result,re.I))!=1: raise ValueError('ambiguous navigation insertion point')
+    result=re.sub(pattern,lambda x:begin+'\n'+nav+'\n'+end+'\n'+x.group(),result,count=1,flags=re.I)
+    return result
+
 def make_card(template: str, r: dict[str, str], root: Path) -> str:
     pid = r['PZN'].strip()
     name = r['Name_DE'].strip()
     russian = r.get('Name_RU', '').strip()
-    category = (r.get('Category') or '').strip() or 'Другое'
+    category = category_of(r)
     title = f'{name} · {identity_label(pid)} {pid} | RXDE'
     desc = ' '.join(x for x in [name + '.', russian + '.' if russian else '',
                                f'{identity_label(pid)} {pid}.', category + '.',
@@ -128,7 +244,7 @@ def update_generated_page(contents: str, r: dict[str, str]) -> str | None:
         raise ValueError(f'{pid}: generated card PZN does not match CSV')
     name = (r.get('Name_DE') or '').strip()
     russian = (r.get('Name_RU') or '').strip()
-    category = (r.get('Category') or '').strip() or 'Другое'
+    category = category_of(r)
     size = (r.get('Size') or '').strip()
     title = f'{name} · {identity_label(pid)} {pid} | RXDE'
     desc = ' '.join(x for x in [name + '.', russian + '.' if russian else '',
@@ -169,7 +285,7 @@ def update_generated_page(contents: str, r: dict[str, str]) -> str | None:
     ])
     result = contents
     for pattern, value, label in replacements:
-        result, n = re.subn(pattern, value, result, count=1, flags=re.I | re.S)
+        result, n = re.subn(pattern, value if callable(value) else lambda m: value, result, count=1, flags=re.I | re.S)
         if n != 1:
             raise ValueError(f'{pid}: generated {label} field does not match expected markup ({n})')
     return result
@@ -195,6 +311,7 @@ def update_mapping(root: Path, ids: list[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description='RXDE: create only missing SEO product pages from local db.csv')
     parser.add_argument('--apply', action='store_true', help='Create missing pages, then refresh alphabet and sitemap')
+    parser.add_argument('--all-seo', action='store_true', help='Also enrich legacy pages without rewriting their original body')
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     root = args.root.resolve()
@@ -209,10 +326,19 @@ def main() -> int:
             print('ERROR: db.csv columns are not compatible with RXDE')
             return 2
         rows = list(reader)
+    eligible = [r for r in rows if valid_product_id((r.get('PZN') or '').strip()) and (r.get('Name_DE') or '').strip() and not r['Name_DE'].startswith('❌')]
+    families = defaultdict(list)
+    for r in eligible:
+        if related_key(r): families[related_key(r)].append(r)
+    def related_for(r):
+        return sorted([x for x in families.get(related_key(r),[]) if x['PZN'].strip()!=r['PZN'].strip()],key=lambda x:x['Name_DE'])[:6]
     existing, new, skipped, duplicates, updates, unknown_manual, fallback = [], [], [], [], [], [], []
+    legacy_updates=[]; legacy_unchanged=[]; review=[]
     encountered = set()
     for row in rows:
-        raw = (row.get('PZN') or '').strip().upper()
+        raw = (row.get('PZN') or '').strip()
+        row['PZN'] = raw
+        if (row.get('Name_DE') or '').startswith('❌'): continue
         if not raw: skipped.append(('EMPTY', 'no PZN'));continue
         if raw in encountered: duplicates.append(raw);continue
         encountered.add(raw)
@@ -226,8 +352,18 @@ def main() -> int:
             raw_html = target.read_text(encoding='utf-8-sig')
             proposed = update_generated_page(raw_html, row)
             if proposed is None:
-                unknown_manual.append(raw)
-            elif proposed != raw_html:
+                if args.all_seo or '<!-- RXDE LEGACY SEO BEGIN -->' in raw_html:
+                    try:
+                        proposed=enrich_legacy(raw_html,row,root,related_for(row))
+                        if proposed!=raw_html: legacy_updates.append((target,proposed,raw,raw_html))
+                        else: legacy_unchanged.append(raw)
+                        proposed=None
+                    except ValueError as exc:
+                        review.append((raw,str(exc)))
+                else: unknown_manual.append(raw)
+            else:
+                proposed = enrich(proposed,row,root,related_for(row))
+            if proposed is not None and proposed != raw_html:
                 updates.append((target, proposed, raw, raw_html))
             if not (row.get('Category') or '').strip():
                 fallback.append(raw)
@@ -248,16 +384,21 @@ def main() -> int:
                 a=re.search(regex,old,re.S|re.I); b=re.search(regex,proposed,re.S|re.I)
                 if a and b and a.group()!=b.group(): fields.append(label)
         print('  UPDATE:', pid, 'SEO fields', ', '.join(fields) if fields else '(details/metadata)')
+    print(f'LEGACY SEO: {len(legacy_updates)} updates; {len(legacy_unchanged)} unchanged; {len(review)} require manual review')
+    for pid,reason in review: print('  REVIEW:',pid,reason)
     if unknown_manual:
         print('  PRESERVED manual/legacy pages:', len(unknown_manual), '(not rewritten)')
     if fallback:
-        print('  WARNING: Category empty; temporary "Другое":', ', '.join(fallback[:50]))
+        print('  WARNING: Category empty; resolved by catalog category rules:', ', '.join(fallback[:50]))
     for r in new[:60]:
         pid = r['PZN'].strip()
         print('  NEW:', pid, (r.get('Name_RU') or r['Name_DE'])[:75],
               '[img/PZN.jpg missing]' if not (root/'img'/f'{pid}.jpg').is_file() else '')
     for raw, reason in skipped[:40]: print('  SKIP:', raw, '-', reason)
     if duplicates: print('  DUPLICATE PZN:', ', '.join(duplicates[:25]))
+    if duplicates:
+        print('ERROR: duplicate identifiers; no files written.')
+        return 3
     if not args.apply:
         print('DRY RUN. No files changed. Run with --apply after checking the list.')
         return 0
@@ -265,7 +406,7 @@ def main() -> int:
         print('ERROR: duplicate PZN values in db.csv; no files written. Resolve first.')
         return 3
     if skipped:
-        print('NOTE: skipped identifiers will NOT get SEO pages or index links in this run.')
+        print('NOTE: unsupported identifiers are not generated; legacy files and their existing sitemap entries are preserved.')
     if not (root / 'product-pages.js').is_file() or not (root / 'build_catalog_index.py').is_file():
         print('ERROR: missing product-pages.js or build_catalog_index.py; no files written.')
         return 3
@@ -276,7 +417,7 @@ def main() -> int:
     pages = []
     try:
         for r in new:
-            pages.append((r['PZN'].strip(), make_card(template, r, root)))
+            pages.append((r['PZN'].strip(), enrich(make_card(template, r, root),r,root,related_for(r))))
     except Exception as exc:
         print('ERROR: template compatibility check failed:', exc)
         return 4
@@ -286,23 +427,18 @@ def main() -> int:
         path = folder / 'index.html'
         # Exclusive create: prevents accidental overwrite of existing cards.
         with path.open('x', encoding='utf-8', newline='\n') as f: f.write(contents)
-    for path, html_text, pid, old_html in updates:
+    for path, html_text, pid, old_html in updates+legacy_updates:
         path.write_text(html_text, encoding='utf-8', newline='\n')
-    print(f'CREATED: {len(pages)} new HTML cards; UPDATED: {len(updates)} managed SEO pages; manual cards preserved.')
+    print(f'CREATED: {len(pages)} new HTML cards; UPDATED: {len(updates)} managed SEO pages; legacy SEO updates: {len(legacy_updates)}; review: {len(review)}.')
     try:
-        if pages:
-            update_mapping(root, [pid for pid, _ in pages])
-        # Alphabet uses product names. Refresh only for new pages or name edits.
-        def original_name(markup):
-            match = re.search(r'<h1\s+id="title"[^>]*>(.*?)</h1>.*?<p\s+id="titleRu"[^>]*>(.*?)</p>', markup, re.S|re.I)
-            return match.groups() if match else None
-        if pages or any(original_name(old) != original_name(updated) for _, updated, _, old in updates):
-            subprocess.run([sys.executable, str(root/'build_catalog_index.py')], cwd=root, check=True)
+        update_mapping(root, [r['PZN'].strip() for r in eligible if (root/'p'/r['PZN'].strip()/'index.html').is_file()])
+        # Reconcile navigation on every confirmed run, including recovery after failure.
+        subprocess.run([sys.executable, str(root/'build_catalog_index.py')], cwd=root, check=True)
     except Exception as exc:
         print('ERROR: index/update failed:', exc)
         print('New cards have been created; DO NOT COMMIT until the error is fixed and the script re-run.')
         return 5
-    print('SUCCESS: new cards and/or SEO fields synchronized. Alphabet/sitemap updated only if needed.')
+    print('SUCCESS: cards synchronized; alphabet/categories/sitemap reconciled.')
     print('Review git diff/status in VS Code before Commit / Sync Changes.')
     return 0
 
