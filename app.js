@@ -4723,7 +4723,7 @@ try{if('scrollRestoration' in history)history.scrollRestoration='manual'}catch(_
     const c=items.map(x=>`${x.pzn}:${x.qty}`).join(',');
     const d=currentDate();
     if(!R.Constants.PUBLIC_BASE_URL)return '';
-    return `${R.Constants.PUBLIC_BASE_URL.replace(/\/$/,'')}/?c=${encodeURIComponent(c).replace(/%2C/g,',').replace(/%3A/g,':')}&d=${encodeURIComponent(d)}`;
+    return `${R.Constants.PUBLIC_BASE_URL.replace(/\/$/,'')}/order/?c=${encodeURIComponent(c).replace(/%2C/g,',').replace(/%3A/g,':')}&d=${encodeURIComponent(d)}`;
   }
   function template(parsed,items,address){
     const rate=effectiveRate(),ship=session.shippingEur??R.Constants.SHIPPING_EUR;
