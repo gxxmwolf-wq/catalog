@@ -404,19 +404,21 @@ try{if('scrollRestoration' in history)history.scrollRestoration='manual'}catch(_
         const [rp,rq]=part.split(':');const pzn=U.pzn(rp),q=Math.max(1,Math.min(999,parseInt(rq||'1',10)||1));
         if(P.byPzn.has(pzn))out.push({pzn,qty:q});
       });
-      return out.length?out:null;
+      return out;
     }catch(_){return null}
   }
   function showRestoredLinkNotice(){
     const url=new URLSearchParams(location.search);if(!url.get('c'))return;
     const date=url.get('d')||'';
     const missing=[...new Set(url.get('c').split(',').map(x=>U.pzn(x.split(':')[0])).filter(x=>x&&!P.byPzn.has(x)))];
-    const notice=document.createElement('aside');notice.className='rxde-restored-link-notice';notice.setAttribute('role','status');
-    const title=document.createElement('strong');title.textContent='Заказ восстановлен'+(/^\d{2}\.\d{2}\.\d{4}$/.test(date)?' · '+date:'');notice.appendChild(title);
+    const notice=document.createElement('aside');notice.className='rxde-restored-inline-notice';notice.setAttribute('role','status');
+    notice.style.cssText='margin:4px 8px;padding:6px 8px;font-size:12px;line-height:1.35;color:inherit;background:#f1f7f9;border-radius:6px;position:relative;padding-right:30px;';
+    const title=document.createElement('strong');title.textContent=(S.get().cart.length?'Заказ восстановлен':'Позиции заказа не найдены')+(/^\d{2}\.\d{2}\.\d{4}$/.test(date)?' · '+date:'');notice.appendChild(title);title.style.display='block';
     const note=document.createElement('span');note.textContent='Цены пересчитаны по текущему каталогу и курсу.';notice.appendChild(note);
-    if(missing.length){const warning=document.createElement('span');warning.className='rxde-restored-missing';warning.textContent='Не найдены в каталоге: '+missing.join(', ')+'. Уточните наличие этих позиций у менеджера.';notice.appendChild(warning)}
-    const close=document.createElement('button');close.type='button';close.textContent='×';close.setAttribute('aria-label','Закрыть уведомление');close.onclick=()=>notice.remove();notice.appendChild(close);
-    document.body.appendChild(notice);setTimeout(()=>{if(notice.isConnected)notice.remove()},15000);
+    if(missing.length){const warning=document.createElement('span');warning.className='rxde-restored-missing';warning.textContent='Не найдены в каталоге: '+missing.join(', ')+'. Уточните наличие этих позиций у менеджера.';notice.appendChild(warning);warning.style.display='block'}
+    const close=document.createElement('button');close.type='button';close.textContent='×';close.setAttribute('aria-label','Закрыть уведомление');close.onclick=()=>notice.remove();close.style.cssText='position:absolute;right:5px;top:4px;border:0;background:transparent;font:inherit;font-size:18px;cursor:pointer;';notice.appendChild(close);
+    const lines=document.getElementById('orderLines');
+    if(lines?.parentNode){lines.parentNode.insertBefore(notice,lines);if(!missing.length)setTimeout(()=>{if(notice.isConnected)notice.remove()},15000);}
   }
   R.Cart={init(){const linked=fromUrl();S.set({cart:linked||load()});if(linked)save();if(new URLSearchParams(location.search).has('c'))setTimeout(showRestoredLinkNotice,500)},qty,setQty,totals,move,save};
 })(window.RXDE);
@@ -5099,7 +5101,8 @@ try{if('scrollRestoration' in history)history.scrollRestoration='manual'}catch(_
       const input=document.getElementById('searchInput');
       if(input){input.value=query;input.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(()=>input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})),30)}
     }
-    if(params.get('openOrder')==='1')setTimeout(()=>R.UI.openOrder(params.get('focus')||''),40);
+    if(params.get('c'))R.UI.openOrder(params.get('focus')||'');
+    else if(params.get('openOrder')==='1')setTimeout(()=>R.UI.openOrder(params.get('focus')||''),40);
     if(params.get('product'))setTimeout(()=>window.dispatchEvent(new PopStateEvent('popstate')),70);
     console.info(`RXDE NEXT V2.34 — ${R.Products.all.length} products loaded`);
   };
