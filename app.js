@@ -4752,7 +4752,7 @@ try{if('scrollRestoration' in history)history.scrollRestoration='manual'}catch(_
     out+=`${[U.money(ship),...parts].join('+')}=${U.money(total)}€\n`;
     out+=`${U.money(total)}€*${rate.toFixed(2)}=${U.money(rub)} ₽\n\n`;
     if(address.trim())out+=`АДРЕС ДОСТАВКИ:\n${address.trim()}\n\n`;
-    out+=(publicLink(valid)?publicLink(valid)+"\n\n":"")+"RXDE · Сервис заказа из Германии\n"+(window.RXDE_CONFIG?.contactEmail||"med.zakaz.de@gmail.com");
+    out+=(publicLink(valid)?publicLink(valid)+"\n\n":"")+"RXDE · Сервис заказа и доставки\n"+(window.RXDE_CONFIG?.contactEmail||"med.zakaz.de@gmail.com");
     return out;
   }
   // Sensitive imported client details never enter persistent storage, URL or network payloads.
